@@ -462,9 +462,10 @@ function makeCard(p) {
     canvas.setAttribute("aria-label", `Preview in the ${p.name} palette`);
     const img = tpl.querySelector(".card-img");
     img.addEventListener("pointerenter", (e) => {
-        if (e.pointerType === "mouse" && canHover.matches) openZoom(p.slug, "peek");
+        if (e.pointerType === "mouse" && canHover.matches) schedulePeek(p.slug);
     });
     img.addEventListener("pointerleave", () => {
+        cancelPeek(p.slug);
         if (zoom.mode === "peek" && zoom.slug === p.slug) closeZoom();
     });
     const play = tpl.querySelector(".play");
@@ -511,7 +512,7 @@ function paint(canvas, res, i) {
 
 // ---------- enlarged preview popover ----------
 // "peek": desktop hover. Follows the mouse in and out, and plays video previews.
-// "play": opened from a card's play button (touch, or keyboard on desktop), modal.
+// "play": opened from a card's play button on touch devices (no hover), modal.
 
 const canHover = matchMedia("(hover: hover) and (pointer: fine)");
 const zoom = {
@@ -525,6 +526,27 @@ const zoom = {
     shown: -1,
     raf: 0,
 };
+
+// A short delay before a hover opens the popover, so sweeping the mouse across
+// the grid doesn't open (and start playing) every preview it passes over.
+const HOVER_DELAY_MS = 150;
+let peekTimer = 0;
+let peekSlug = null;
+
+function schedulePeek(slug) {
+    clearTimeout(peekTimer);
+    peekSlug = slug;
+    peekTimer = setTimeout(() => {
+        peekSlug = null;
+        openZoom(slug, "peek");
+    }, HOVER_DELAY_MS);
+}
+
+function cancelPeek(slug) {
+    if (peekSlug !== slug) return;
+    clearTimeout(peekTimer);
+    peekSlug = null;
+}
 
 function openZoom(slug, mode) {
     const res = state.results.get(slug);
