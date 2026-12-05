@@ -97,10 +97,15 @@ describe("encodeGif", () => {
         });
         expect(calls).toEqual(["1/3", "2/3", "3/3"]);
     });
+
+    test("rejects empty dimensions or empty frames", () => {
+        expect(() => encodeGif({ width: 0, height: 4, palette: randomPalette(2), frames: [new Uint8Array(0)] })).toThrow();
+        expect(() => encodeGif({ width: 4, height: 4, palette: randomPalette(2), frames: [] })).toThrow();
+    });
 });
 
 describe("delayFor", () => {
-    test.each([[4, 25], [2, 50], [3, 33], [10, 10], [0.5, 200], [100, 2]])("%s fps -> %s", (fps, cs) => {
+    test.each([[4, 25], [2, 50], [3, 33], [10, 10], [0.5, 200], [100, 2], [0.001, 65535]])("%s fps -> %s", (fps, cs) => {
         expect(delayFor(fps)).toBe(cs);
     });
 });

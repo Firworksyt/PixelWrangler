@@ -127,8 +127,8 @@ function clamp(v) {
 export function upscaleRGBA(rgb, w, h, scale = UPSCALE) {
     const W = w * scale;
     const out = new Uint8ClampedArray(W * h * scale * 4);
+    const row = new Uint8ClampedArray(W * 4);
     for (let y = 0; y < h; y++) {
-        const row = new Uint8ClampedArray(W * 4);
         for (let x = 0; x < w; x++) {
             const i = (y * w + x) * 3;
             for (let s = 0; s < scale; s++) {
@@ -137,15 +137,6 @@ export function upscaleRGBA(rgb, w, h, scale = UPSCALE) {
             }
         }
         for (let s = 0; s < scale; s++) out.set(row, (y * scale + s) * W * 4);
-    }
-    return out;
-}
-
-/** RGB -> RGBA (alpha 255), for putting the small image on a canvas. */
-export function rgbToRGBA(rgb) {
-    const out = new Uint8ClampedArray((rgb.length / 3) * 4);
-    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
-        out[j] = rgb[i]; out[j + 1] = rgb[i + 1]; out[j + 2] = rgb[i + 2]; out[j + 3] = 255;
     }
     return out;
 }

@@ -1,8 +1,8 @@
 import { RATIOS, UPSCALE, cropBox, hexPalette, indicesToRGB, indicesToRGBA, targetSize, upscaleRGBA } from "./lib/pipeline.js";
 import { DEFAULT_PALETTES, fetchLospec, loadPalettes, lospecUrl, parseSlug, savePalettes } from "./lib/palettes.js";
 import { delayFor } from "./lib/gif.js";
-import { DEFAULT_FPS, frameDelayLabel, frameTimes, isVideoFile, parseFps } from "./lib/media.js";
-import { openVideo, seekTo } from "./video.js";
+import { DEFAULT_FPS, MAX_FRAMES, frameDelayLabel, frameTimes, isVideoFile, parseFps, rawFrameCount } from "./lib/media.js";
+import { captureFrame, openVideo, releaseVideo } from "./video.js";
 import { fitScale, frameAt } from "./lib/zoom.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -43,16 +43,17 @@ const els = {
 };
 
 const state = {
-    media: null, // { kind: "image" | "video", name, url, width, height, duration?, el? }
+    media: null, // { id, kind: "image" | "video", name, url, width, height, duration?, el?, abort?, chain? }
     ratio: "2:1",
     portrait: false,
     pos: 0.5,
     fps: DEFAULT_FPS,
     palettes: loadPalettes(),
-    results: new Map(), // slug -> { w, h, frames: [indices], pal, delay } for the current key
+    results: new Map(), // slug -> { w, h, frames: [indices], pal, delay, shown } for the current key
     key: "",
     job: 0,
-    extract: null, // video frame reading in progress: { job, key, total, sent, acked, done, wake }
+    loadId: 0,
+    extract: null, // video frame reading in progress: { job, key, total, sent, acked, done, wake, abort }
 };
 
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -69,7 +70,17 @@ function openFile(file) {
         return;
     }
     closeMedia();
-    const media = { kind, name: baseName(file.name || kind), url: URL.createObjectURL(file), width: 0, height: 0 };
+    const id = ++state.loadId;
+    const media = {
+        id,
+        kind,
+        name: baseName(file.name || kind),
+        url: URL.createObjectURL(file),
+        width: 0,
+        height: 0,
+        abort: new AbortController(),
+        chain: Promise.resolve(),
+    };
     state.media = media;
     state.pos = 0.5;
     els.dropMsg.textContent = "Opening…";
@@ -77,15 +88,19 @@ function openFile(file) {
     setStatus("");
     syncGallery();
     if (kind === "image") {
-        worker.postMessage({ type: "load", file });
+        worker.postMessage({ type: "load", id, file });
     } else {
-        openVideo(media.url).then(
+        openVideo(media.url, media.abort.signal).then(
             ({ el, width, height, duration }) => {
-                if (state.media !== media) return;
+                if (state.media !== media) {
+                    releaseVideo(el);
+                    return;
+                }
                 Object.assign(media, { el, width, height, duration });
                 onLoaded();
             },
-            () => {
+            (err) => {
+                if (err?.name === "AbortError") return;
                 if (state.media === media) onLoadError();
             },
         );
@@ -94,15 +109,18 @@ function openFile(file) {
 
 function closeMedia() {
     stopExtraction();
+    cancelGifWorkers();
+    cancelAnyPeek();
+    closeZoom();
     state.key = "";
     state.results.clear();
     const old = state.media;
     state.media = null;
     if (!old) return;
-    els.previewVideo.pause();
-    els.previewVideo.removeAttribute("src");
+    old.abort?.abort();
+    releaseVideo(els.previewVideo);
     els.preview.removeAttribute("src");
-    old.el?.removeAttribute("src");
+    releaseVideo(old.el);
     URL.revokeObjectURL(old.url);
 }
 
@@ -114,6 +132,7 @@ function onLoaded() {
     if (video) {
         els.previewVideo.src = m.url;
         els.previewVideo.play().catch(() => {});
+        resetFpsInput();
     } else {
         els.preview.src = m.url;
     }
@@ -184,6 +203,10 @@ function updateCrop() {
     });
     const slack = b.axis === "x" ? W - b.w : H - b.h;
     els.cropbox.dataset.axis = slack > 0 ? b.axis : "none";
+    els.cropbox.tabIndex = slack > 0 ? 0 : -1;
+    els.cropbox.setAttribute("aria-disabled", String(slack === 0));
+    els.cropbox.setAttribute("aria-orientation", b.axis === "x" ? "horizontal" : "vertical");
+    els.cropbox.setAttribute("aria-valuenow", String(Math.round(state.pos * 100)));
     els.dragHint.hidden = slack === 0;
     els.recenter.disabled = state.pos === 0.5 || slack === 0;
 
@@ -196,10 +219,12 @@ function updateCrop() {
         const [rw, rh] = btn.dataset.ratio.split(":");
         btn.textContent = state.portrait && rw !== rh ? `${rh}:${rw}` : btn.dataset.ratio;
     }
+    const orientDisabled = state.ratio === "1:1";
     for (const btn of els.orient.querySelectorAll("button")) {
         btn.setAttribute("aria-pressed", String((btn.dataset.orient === "portrait") === state.portrait));
+        btn.disabled = orientDisabled;
     }
-    els.orient.classList.toggle("disabled", state.ratio === "1:1");
+    els.orient.classList.toggle("disabled", orientDisabled);
     els.gallery.style.setProperty("--ar", `${w} / ${h}`);
     els.gallery.style.setProperty("--card-min", `${Math.max(220, Math.round(340 * Math.min(1, w / h / 1.3)))}px`);
 }
@@ -207,15 +232,23 @@ function updateCrop() {
 function updateFrameMeta() {
     if (!isVideo()) return;
     els.fpsHint.textContent = frameDelayLabel(state.fps);
-    els.metaFrames.textContent = String(frameTimes(state.media.duration, state.fps).length);
+    const total = rawFrameCount(state.media.duration, state.fps);
+    els.metaFrames.textContent = total > MAX_FRAMES ? `${MAX_FRAMES} (capped)` : String(total);
+}
+
+function resetFpsInput() {
+    els.fps.value = String(state.fps);
+    els.fps.classList.remove("invalid");
 }
 
 let drag = null;
 
 els.stage.addEventListener("pointerdown", (e) => {
     if (!state.media?.width || els.cropbox.dataset.axis === "none") return;
+    const pw = previewEl().clientWidth;
+    if (!pw) return;
     const b = currentBox();
-    const scale = state.media.width / previewEl().clientWidth;
+    const scale = state.media.width / pw;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, box: b, scale };
     els.stage.setPointerCapture(e.pointerId);
     els.stage.classList.add("dragging");
@@ -247,17 +280,25 @@ els.stage.addEventListener("pointercancel", endDrag);
 
 els.cropbox.addEventListener("keydown", (e) => {
     const axis = els.cropbox.dataset.axis;
+    if (axis === "none") return;
     const back = axis === "x" ? "ArrowLeft" : "ArrowUp";
     const fwd = axis === "x" ? "ArrowRight" : "ArrowDown";
-    if (e.key !== back && e.key !== fwd) return;
+    if (e.key === "Home") {
+        state.pos = 0;
+    } else if (e.key === "End") {
+        state.pos = 1;
+    } else if (e.key === back || e.key === fwd) {
+        const step = e.shiftKey ? 0.1 : 0.02;
+        state.pos = clamp01(state.pos + (e.key === fwd ? step : -step));
+    } else {
+        return;
+    }
     e.preventDefault();
-    const step = e.shiftKey ? 0.1 : 0.02;
-    state.pos = clamp01(state.pos + (e.key === fwd ? step : -step));
     updateCrop();
     renderSoon();
 });
 
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clamp01 = (v) => (!Number.isFinite(v) ? 0.5 : v < 0 ? 0 : v > 1 ? 1 : v);
 
 els.ratios.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-ratio]");
@@ -298,6 +339,9 @@ els.fps.addEventListener("input", () => {
     syncGallery();
     renderSoon(500);
 });
+els.fps.addEventListener("blur", () => {
+    if (!parseFps(els.fps.value)) resetFpsInput();
+});
 
 // ---------- rendering ----------
 
@@ -315,7 +359,9 @@ function render() {
         return;
     }
     const { w, h } = size();
-    const key = isVideo() ? `${w}x${h}@${state.pos}@${state.fps}` : `${w}x${h}@${state.pos}`;
+    const b = currentBox();
+    const cropKey = `${b.x},${b.y},${b.w},${b.h}->${w}x${h}`;
+    const key = isVideo() ? `${cropKey}@${state.fps}` : cropKey;
     if (key !== state.key) {
         state.key = key;
         state.results.clear();
@@ -347,35 +393,47 @@ function requestMissing() {
 // Video frames are read one at a time on this thread (only it can decode video)
 // and resized in the worker. A few frames may be in flight at once.
 const IN_FLIGHT = 3;
-let extractChain = Promise.resolve();
 
 function startExtraction(key, w, h) {
     stopExtraction();
     const media = state.media;
     const times = frameTimes(media.duration, state.fps);
     const job = ++state.job;
-    const ex = { job, key, total: times.length, sent: 0, acked: 0, done: false, wake: null };
+    const ex = { job, key, total: times.length, sent: 0, acked: 0, done: false, wake: null, abort: new AbortController() };
     state.extract = ex;
     worker.postMessage({ type: "video-start", job, key, count: times.length, w, h, pos: state.pos });
     setStatus(`Reading frames 0 / ${ex.total}`);
 
     const live = () => state.extract === ex;
-    extractChain = extractChain.then(async () => {
+    media.chain = media.chain.then(async () => {
         try {
+            let prevTimestamp = null;
+            let baseOffset = null;
             for (const t of times) {
                 if (!live()) return;
-                await seekTo(media.el, t);
-                if (!live()) return;
-                const bitmap = await createImageBitmap(media.el);
                 while (live() && ex.sent - ex.acked >= IN_FLIGHT) await new Promise((r) => (ex.wake = r));
+                if (!live()) return;
+                const { bitmap, timestamp } = await captureFrame(media.el, t, {
+                    prevTimestamp,
+                    baseOffset: baseOffset ?? 0,
+                    signal: ex.abort.signal,
+                });
                 if (!live()) {
                     bitmap.close();
                     return;
                 }
+                if (timestamp !== null) {
+                    if (baseOffset === null) baseOffset = timestamp;
+                    prevTimestamp = timestamp;
+                }
                 worker.postMessage({ type: "video-frame", job, index: ex.sent++, bitmap }, [bitmap]);
             }
-        } catch {
-            if (live()) showDropError("Couldn't read the frames of that video in this browser.");
+        } catch (err) {
+            if (err?.name === "AbortError") return;
+            if (live()) {
+                stopExtraction();
+                showDropError("Couldn't read the frames of that video in this browser.");
+            }
         }
     });
 }
@@ -383,6 +441,7 @@ function startExtraction(key, w, h) {
 function stopExtraction() {
     const ex = state.extract;
     state.extract = null;
+    ex?.abort?.abort();
     ex?.wake?.();
 }
 
@@ -402,13 +461,21 @@ function onFrameDone(job) {
 worker.onmessage = (e) => {
     const msg = e.data;
     if (msg.type === "loaded") {
-        if (state.media?.kind !== "image") return;
+        if (state.media?.kind !== "image" || state.media.id !== msg.id) return;
         Object.assign(state.media, { width: msg.width, height: msg.height });
         onLoaded();
     } else if (msg.type === "load-error") {
-        if (state.media?.kind === "image") onLoadError();
+        if (state.media?.kind === "image" && state.media.id === msg.id) onLoadError();
     } else if (msg.type === "frame-done") {
         onFrameDone(msg.job);
+    } else if (msg.type === "video-error") {
+        if (state.extract?.job === msg.job) {
+            stopExtraction();
+            showDropError("Couldn't process the frames of that video in this browser.");
+        }
+    } else if (msg.type === "error") {
+        stopExtraction();
+        showDropError("Something went wrong processing that file. Try a smaller image or video.");
     } else if (msg.type === "result" && msg.key === state.key) {
         const p = state.palettes.find((x) => x.slug === msg.slug);
         if (!p) return;
@@ -432,6 +499,9 @@ function syncGallery() {
     const wanted = new Set(state.palettes.map((p) => p.slug));
     for (const [slug, card] of cards) {
         if (!wanted.has(slug)) {
+            cancelGifWorker(card);
+            cancelPeek(slug);
+            if (zoom.slug === slug) closeZoom();
             card.el.remove();
             cards.delete(slug);
         }
@@ -475,7 +545,7 @@ function makeCard(p) {
     download.addEventListener("click", () => downloadResult(p));
     tpl.querySelector(".remove").addEventListener("click", () => removePalette(p.slug));
     tpl.querySelector(".remove").setAttribute("aria-label", `Remove ${p.name}`);
-    return { el: tpl, canvas, play, download, label: download.querySelector(".download-label"), busy: false };
+    return { el: tpl, canvas, play, download, label: download.querySelector(".download-label"), busy: false, gifWorker: null };
 }
 
 function drawCard(slug) {
@@ -502,12 +572,20 @@ function drawFrame(card, res, i) {
     res.shown = i;
 }
 
+const canvasImgData = new WeakMap();
+
 function paint(canvas, res, i) {
     if (canvas.width !== res.w || canvas.height !== res.h) {
         canvas.width = res.w;
         canvas.height = res.h;
     }
-    canvas.getContext("2d").putImageData(new ImageData(indicesToRGBA(res.frames[i], res.pal), res.w, res.h), 0, 0);
+    let imgData = canvasImgData.get(canvas);
+    if (!imgData || imgData.width !== res.w || imgData.height !== res.h) {
+        imgData = new ImageData(res.w, res.h);
+        canvasImgData.set(canvas, imgData);
+    }
+    indicesToRGBA(res.frames[i], res.pal, imgData.data);
+    canvas.getContext("2d").putImageData(imgData, 0, 0);
 }
 
 // ---------- enlarged preview popover ----------
@@ -544,6 +622,11 @@ function schedulePeek(slug) {
 
 function cancelPeek(slug) {
     if (peekSlug !== slug) return;
+    clearTimeout(peekTimer);
+    peekSlug = null;
+}
+
+function cancelAnyPeek() {
     clearTimeout(peekTimer);
     peekSlug = null;
 }
@@ -615,7 +698,12 @@ zoom.el.addEventListener("click", (e) => {
     if (e.target === zoom.el && zoom.mode === "play") closeZoom();
 });
 window.addEventListener("resize", sizeZoom);
+window.addEventListener("blur", () => {
+    cancelAnyPeek();
+    if (zoom.mode === "peek") closeZoom();
+});
 canHover.addEventListener("change", () => {
+    cancelAnyPeek();
     if (zoom.mode === "peek") closeZoom();
 });
 
@@ -637,6 +725,17 @@ function downloadPng(p, res) {
     canvas.toBlob((blob) => blob && saveBlob(blob, name), "image/png");
 }
 
+function cancelGifWorker(card) {
+    if (!card?.gifWorker) return;
+    card.gifWorker.terminate();
+    card.gifWorker = null;
+    card.busy = false;
+}
+
+function cancelGifWorkers() {
+    for (const card of cards.values()) cancelGifWorker(card);
+}
+
 function downloadGif(p, res) {
     const card = cards.get(p.slug);
     if (!card || card.busy) return;
@@ -648,12 +747,15 @@ function downloadGif(p, res) {
     };
     setBusy(true, "GIF 0%");
     const gw = new Worker(new URL("./gif-worker.js", import.meta.url), { type: "module" });
+    card.gifWorker = gw;
     const finish = () => {
+        if (card.gifWorker === gw) card.gifWorker = null;
         gw.terminate();
         setBusy(false, "Download GIF");
         drawCard(p.slug);
     };
     gw.onmessage = (e) => {
+        if (card.gifWorker !== gw) return;
         if (e.data.type === "progress") {
             card.label.textContent = `GIF ${Math.floor((e.data.done / e.data.total) * 100)}%`;
         } else if (e.data.type === "done") {
@@ -662,6 +764,7 @@ function downloadGif(p, res) {
         }
     };
     gw.onerror = () => {
+        if (card.gifWorker !== gw) return;
         finish();
         showDropError("Couldn't build that GIF. It may be too large for this browser's memory.");
     };
@@ -741,6 +844,10 @@ els.fileInput.addEventListener("change", () => {
 });
 
 let dragDepth = 0;
+function clearDragOverlay() {
+    dragDepth = 0;
+    els.dragOverlay.hidden = true;
+}
 window.addEventListener("dragenter", (e) => {
     if (!e.dataTransfer?.types.includes("Files")) return;
     dragDepth += 1;
@@ -753,10 +860,11 @@ window.addEventListener("dragleave", () => {
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
     e.preventDefault();
-    dragDepth = 0;
-    els.dragOverlay.hidden = true;
+    clearDragOverlay();
     openFile(e.dataTransfer?.files[0]);
 });
+window.addEventListener("dragend", clearDragOverlay);
+window.addEventListener("blur", clearDragOverlay);
 // Ctrl/Cmd+V anywhere except the palette and frame rate boxes.
 window.addEventListener("paste", (e) => {
     if (e.target === els.addInput || e.target === els.fps) return;
@@ -765,11 +873,12 @@ window.addEventListener("paste", (e) => {
     const file = item?.getAsFile();
     if (!file) return;
     e.preventDefault();
-    openFile(new File([file], file.name || "pasted", { type: file.type }));
+    openFile(file);
 });
 
 // Paste buttons read the clipboard directly (needed on touch devices).
-const PASTE_SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V";
+const PLATFORM = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
+const PASTE_SHORTCUT = /Mac|iPhone|iPad/i.test(PLATFORM) ? "⌘V" : "Ctrl+V";
 
 async function pasteFromClipboard() {
     if (!navigator.clipboard?.read) {
@@ -836,7 +945,7 @@ syncGallery();
 fetch("version.json", { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
-        if (!v?.commit || v.commit === "unknown") return;
+        if (!v?.commit || !/^[0-9a-f]{7,40}$/i.test(v.commit)) return;
         const link = document.createElement("a");
         link.href = `https://github.com/firworksyt/PixelWrangler/commit/${v.commit}`;
         link.target = "_blank";

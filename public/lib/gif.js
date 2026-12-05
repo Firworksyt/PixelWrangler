@@ -4,10 +4,12 @@
 // never held in memory.
 
 const MAX_CODE = 4096; // GIF LZW codes are at most 12 bits
+const HTAB_SIZE = 16384; // power of 2, >= 4x MAX_CODE for fast linear probing
+const HTAB_MASK = HTAB_SIZE - 1;
 
 /** Frame delay in hundredths of a second (GIF's unit) for a frame rate. */
 export function delayFor(fps) {
-    return Math.max(2, Math.round(100 / fps));
+    return Math.min(0xffff, Math.max(2, Math.round(100 / fps)));
 }
 
 /** Bits needed for a colour table holding n colours (GIF tables are 2..256 entries). */
@@ -62,7 +64,8 @@ function writeImageData(out, frame, w, h, scale, minCodeSize) {
     let maxCode = (1 << codeSize) - 1;
     let next = eoiCode + 1;
     let clearFlag = false;
-    const dict = new Map();
+    const htabKeys = new Int32Array(HTAB_SIZE).fill(-1);
+    const htabVals = new Uint16Array(HTAB_SIZE);
 
     // Packed LZW bytes, flushed as 255-byte sub-blocks.
     const block = new Uint8Array(255);
@@ -113,17 +116,23 @@ function writeImageData(out, frame, w, h, scale, minCodeSize) {
                 continue;
             }
             const key = (prefix << 8) | k;
-            const code = dict.get(key);
-            if (code !== undefined) {
-                prefix = code;
-                continue;
+            let slot = Math.imul(key, 2654435761) >>> 18;
+            let existing;
+            while ((existing = htabKeys[slot]) !== -1) {
+                if (existing === key) {
+                    prefix = htabVals[slot];
+                    break;
+                }
+                slot = (slot + 1) & HTAB_MASK;
             }
+            if (existing === key) continue;
             emit(prefix);
             prefix = k;
             if (next < MAX_CODE) {
-                dict.set(key, next++);
+                htabKeys[slot] = key;
+                htabVals[slot] = next++;
             } else {
-                dict.clear();
+                htabKeys.fill(-1);
                 next = eoiCode + 1;
                 clearFlag = true;
                 emit(clearCode);
@@ -154,6 +163,8 @@ function writeImageData(out, frame, w, h, scale, minCodeSize) {
  * @returns {Uint8Array[]} file chunks (concatenate, or pass to new Blob())
  */
 export function encodeGif({ width, height, palette, frames, scale = 1, delay = 25, onProgress }) {
+    if (width <= 0 || height <= 0 || scale <= 0) throw new Error("GIF dimensions must be positive.");
+    if (!frames?.length) throw new Error("GIF must have at least one frame.");
     const colors = palette.length / 3;
     const bits = tableBits(colors);
     const W = width * scale;

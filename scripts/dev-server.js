@@ -38,15 +38,21 @@ function gitVersion() {
 }
 
 createServer(async (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    let path;
+    try {
+        path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    } catch {
+        res.writeHead(400, HEADERS).end("Bad request");
+        return;
+    }
     if (path === "/version.json") {
-        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.writeHead(200, { ...HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(gitVersion()));
         return;
     }
     const file = normalize(join(ROOT, path.endsWith("/") ? `${path}index.html` : path));
     if (!file.startsWith(ROOT) && `${file}${sep}` !== ROOT) {
-        res.writeHead(403).end();
+        res.writeHead(403, HEADERS).end();
         return;
     }
     try {
@@ -58,6 +64,6 @@ createServer(async (req, res) => {
         });
         res.end(body);
     } catch {
-        res.writeHead(404).end("Not found");
+        res.writeHead(404, HEADERS).end("Not found");
     }
 }).listen(PORT, () => console.log(`Pixel Wrangler dev server: http://localhost:${PORT}`));

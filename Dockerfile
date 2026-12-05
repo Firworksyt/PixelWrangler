@@ -9,7 +9,9 @@ COPY public/ /usr/share/nginx/html/
 
 # version.json is shown in the page footer and used by the healthcheck.
 USER root
-RUN printf '{"commit":"%s","commitDate":"%s","built":"%s"}\n' "$COMMIT_HASH" "$COMMIT_DATE" "$BUILD_TIMESTAMP" \
+RUN esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }; \
+    printf '{"commit":"%s","commitDate":"%s","built":"%s"}\n' \
+        "$(esc "$COMMIT_HASH")" "$(esc "$COMMIT_DATE")" "$(esc "$BUILD_TIMESTAMP")" \
         > /usr/share/nginx/html/version.json
 USER 101
 

@@ -1,4 +1,4 @@
-import { frameDelayLabel, frameTimes, isVideoFile, parseFps } from "../public/lib/media.js";
+import { MAX_FRAMES, frameDelayLabel, frameTimes, isVideoFile, parseFps, rawFrameCount } from "../public/lib/media.js";
 
 describe("isVideoFile", () => {
     test.each([
@@ -18,7 +18,7 @@ describe("parseFps", () => {
     test.each([["4", 4], ["2.5", 2.5], ["2,5", 2.5], [" 10 ", 10], ["50", 50], ["0.1", 0.1]])("%j -> %s", (v, want) => {
         expect(parseFps(v)).toBe(want);
     });
-    test.each(["", "0", "-1", "51", "abc", "Infinity"])("%j is rejected", (v) => {
+    test.each(["", "0", "-1", "0.05", "0.001", "51", "abc", "Infinity"])("%j is rejected", (v) => {
         expect(parseFps(v)).toBeNull();
     });
 });
@@ -48,5 +48,10 @@ describe("frameTimes", () => {
 
     test("no time is at or past the end", () => {
         for (const t of frameTimes(3, 10)) expect(t).toBeLessThan(3);
+    });
+
+    test("caps very long clips at MAX_FRAMES while rawFrameCount reports the uncapped count", () => {
+        expect(rawFrameCount(120, 10)).toBe(1200);
+        expect(frameTimes(120, 10)).toHaveLength(MAX_FRAMES);
     });
 });

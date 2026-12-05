@@ -36,6 +36,10 @@ describe("validatePalette", () => {
         "rejects %j", (data) => {
             expect(() => validatePalette("x", data)).toThrow();
         });
+
+    test("rejects an empty slug", () => {
+        expect(() => validatePalette("", { colors: ["000000"] })).toThrow();
+    });
 });
 
 describe("fetchLospec", () => {
@@ -56,6 +60,11 @@ describe("fetchLospec", () => {
     test("explains a blocked or failed request", async () => {
         await expect(fetchLospec("abc", async () => { throw new TypeError("fail"); }))
             .rejects.toThrow(/Couldn't load "abc"/);
+    });
+
+    test("explains a timed-out request", async () => {
+        await expect(fetchLospec("abc", async () => { throw new DOMException("timeout", "TimeoutError"); }))
+            .rejects.toThrow(/Timed out loading "abc"/);
     });
 });
 
@@ -79,9 +88,16 @@ describe("loadPalettes / savePalettes", () => {
         expect(loadPalettes(memoryStorage({ [STORAGE_KEY]: "{nope" })).length).toBe(DEFAULT_PALETTES.length);
     });
 
-    test("drops invalid entries", () => {
-        const store = memoryStorage({ [STORAGE_KEY]: JSON.stringify([{ slug: "a", colors: ["xx"] }]) });
-        expect(loadPalettes(store)).toEqual([]);
+    test("drops invalid entries and duplicates", () => {
+        const store = memoryStorage({
+            [STORAGE_KEY]: JSON.stringify([
+                { slug: "", colors: ["000000"] },
+                { slug: "a", colors: ["xx"] },
+                { slug: "ok", name: "First", colors: ["112233"] },
+                { slug: "ok", name: "Duplicate", colors: ["445566"] },
+            ]),
+        });
+        expect(loadPalettes(store)).toEqual([{ slug: "ok", name: "First", author: "", colors: ["112233"] }]);
     });
 
     test("broken storage doesn't throw", () => {
