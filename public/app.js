@@ -462,9 +462,10 @@ function makeCard(p) {
     canvas.setAttribute("aria-label", `Preview in the ${p.name} palette`);
     const img = tpl.querySelector(".card-img");
     img.addEventListener("pointerenter", (e) => {
-        if (e.pointerType === "mouse" && canHover.matches) openZoom(p.slug, "peek");
+        if (e.pointerType === "mouse" && canHover.matches) schedulePeek(p.slug);
     });
     img.addEventListener("pointerleave", () => {
+        cancelPeek(p.slug);
         if (zoom.mode === "peek" && zoom.slug === p.slug) closeZoom();
     });
     const play = tpl.querySelector(".play");
@@ -510,8 +511,8 @@ function paint(canvas, res, i) {
 }
 
 // ---------- enlarged preview popover ----------
-// "peek": desktop hover, shows the first frame and follows the mouse in and out.
-// "play": opened from a card's play button (mouse or touch), modal, animates one palette.
+// "peek": desktop hover. Follows the mouse in and out, and plays video previews.
+// "play": opened from a card's play button on touch devices (no hover), modal.
 
 const canHover = matchMedia("(hover: hover) and (pointer: fine)");
 const zoom = {
@@ -526,6 +527,27 @@ const zoom = {
     raf: 0,
 };
 
+// A short delay before a hover opens the popover, so sweeping the mouse across
+// the grid doesn't open (and start playing) every preview it passes over.
+const HOVER_DELAY_MS = 150;
+let peekTimer = 0;
+let peekSlug = null;
+
+function schedulePeek(slug) {
+    clearTimeout(peekTimer);
+    peekSlug = slug;
+    peekTimer = setTimeout(() => {
+        peekSlug = null;
+        openZoom(slug, "peek");
+    }, HOVER_DELAY_MS);
+}
+
+function cancelPeek(slug) {
+    if (peekSlug !== slug) return;
+    clearTimeout(peekTimer);
+    peekSlug = null;
+}
+
 function openZoom(slug, mode) {
     const res = state.results.get(slug);
     const p = state.palettes.find((x) => x.slug === slug);
@@ -536,13 +558,10 @@ function openZoom(slug, mode) {
     zoom.title.textContent = p.name;
     zoom.el.classList.toggle("peek", mode === "peek");
     refreshZoom();
-    if (mode === "play") {
-        zoom.el.showModal();
-        zoom.raf = requestAnimationFrame(tickZoom);
-    } else {
-        // Shown without show()/showModal() so it doesn't take focus from the page.
-        zoom.el.setAttribute("open", "");
-    }
+    if (mode === "play") zoom.el.showModal();
+    // Shown without show()/showModal() so it doesn't take focus from the page.
+    else zoom.el.setAttribute("open", "");
+    if (res.frames.length > 1) zoom.raf = requestAnimationFrame(tickZoom);
 }
 
 function closeZoom() {
@@ -558,7 +577,7 @@ function closeZoom() {
 function refreshZoom() {
     const res = state.results.get(zoom.slug);
     if (!res) return;
-    const i = zoom.mode === "play" ? frameAt(res.frames.length, res.delay, performance.now() - zoom.start) : 0;
+    const i = frameAt(res.frames.length, res.delay, performance.now() - zoom.start);
     paint(zoom.canvas, res, i);
     zoom.shown = i;
     sizeZoom();
@@ -574,7 +593,7 @@ function sizeZoom() {
 }
 
 function tickZoom(now) {
-    if (zoom.mode !== "play") return;
+    if (!zoom.mode) return;
     const res = state.results.get(zoom.slug);
     if (!res) {
         closeZoom();

@@ -365,6 +365,10 @@ kbd {
 .play svg { width: 22px; height: 22px; margin-left: 3px; }
 .play:hover { background: rgb(10 11 15 / 0.8); transform: scale(1.06); }
 .play:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* With a mouse, hovering a preview already plays it, so the button is for touch only. */
+@media (hover: hover) and (pointer: fine) {
+    .play { display: none; }
+}
 
 /* ---------- enlarged preview popover ---------- */
 
