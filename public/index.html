@@ -125,9 +125,26 @@
 
     <div id="drag-overlay" class="drag-overlay" hidden><p>Drop to open</p></div>
 
+    <dialog id="zoom" class="zoom" aria-labelledby="zoom-title">
+        <div class="zoom-box">
+            <div class="zoom-head">
+                <span id="zoom-title" class="zoom-title"></span>
+                <button type="button" id="zoom-close" class="icon-btn zoom-close" aria-label="Close preview">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+            <canvas id="zoom-canvas" width="1" height="1"></canvas>
+        </div>
+    </dialog>
+
     <template id="card-template">
         <article class="card">
-            <div class="card-img"><canvas width="1" height="1"></canvas></div>
+            <div class="card-img">
+                <canvas width="1" height="1"></canvas>
+                <button type="button" class="play" hidden>
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9l7-4.5z" fill="currentColor"/></svg>
+                </button>
+            </div>
             <div class="card-body">
                 <div class="card-title">
                     <a class="card-name" target="_blank" rel="noopener noreferrer"></a>

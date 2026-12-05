@@ -3,6 +3,7 @@ import { DEFAULT_PALETTES, fetchLospec, loadPalettes, lospecUrl, parseSlug, save
 import { delayFor } from "./lib/gif.js";
 import { DEFAULT_FPS, frameDelayLabel, frameTimes, isVideoFile, parseFps } from "./lib/media.js";
 import { openVideo, seekTo } from "./video.js";
+import { fitScale, frameAt } from "./lib/zoom.js";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -459,11 +460,21 @@ function makeCard(p) {
     }
     const canvas = tpl.querySelector("canvas");
     canvas.setAttribute("aria-label", `Preview in the ${p.name} palette`);
+    const img = tpl.querySelector(".card-img");
+    img.addEventListener("pointerenter", (e) => {
+        if (e.pointerType === "mouse" && canHover.matches) openZoom(p.slug, "peek");
+    });
+    img.addEventListener("pointerleave", () => {
+        if (zoom.mode === "peek" && zoom.slug === p.slug) closeZoom();
+    });
+    const play = tpl.querySelector(".play");
+    play.setAttribute("aria-label", `Play the ${p.name} preview`);
+    play.addEventListener("click", () => openZoom(p.slug, "play"));
     const download = tpl.querySelector(".download");
     download.addEventListener("click", () => downloadResult(p));
     tpl.querySelector(".remove").addEventListener("click", () => removePalette(p.slug));
     tpl.querySelector(".remove").setAttribute("aria-label", `Remove ${p.name}`);
-    return { el: tpl, canvas, download, label: download.querySelector(".download-label"), busy: false };
+    return { el: tpl, canvas, play, download, label: download.querySelector(".download-label"), busy: false };
 }
 
 function drawCard(slug) {
@@ -476,37 +487,118 @@ function drawCard(slug) {
         card.download.disabled = !res;
         card.label.textContent = isVideo() ? "Download GIF" : "Download";
     }
-    if (res) drawFrame(card, res, currentFrame(res));
+    // Cards always show the first frame; animation only plays in the popover.
+    card.play.hidden = !(res && res.frames.length > 1);
+    if (res) drawFrame(card, res, 0);
+    if (zoom.slug === slug) {
+        if (res) refreshZoom();
+        else closeZoom();
+    }
 }
 
 function drawFrame(card, res, i) {
-    const { canvas } = card;
+    paint(card.canvas, res, i);
+    res.shown = i;
+}
+
+function paint(canvas, res, i) {
     if (canvas.width !== res.w || canvas.height !== res.h) {
         canvas.width = res.w;
         canvas.height = res.h;
     }
     canvas.getContext("2d").putImageData(new ImageData(indicesToRGBA(res.frames[i], res.pal), res.w, res.h), 0, 0);
-    res.shown = i;
 }
 
-// Video previews loop in step with each other, at the GIF's own frame timing.
-const animStart = performance.now();
-function currentFrame(res, now = performance.now()) {
-    return res.frames.length > 1 ? Math.floor((now - animStart) / (res.delay * 10)) % res.frames.length : 0;
-}
+// ---------- enlarged preview popover ----------
+// "peek": desktop hover, shows the first frame and follows the mouse in and out.
+// "play": opened from a card's play button (mouse or touch), modal, animates one palette.
 
-function animate(now) {
-    for (const [slug, res] of state.results) {
-        if (res.frames.length < 2) continue;
-        const i = currentFrame(res, now);
-        if (i !== res.shown) {
-            const card = cards.get(slug);
-            if (card) drawFrame(card, res, i);
-        }
+const canHover = matchMedia("(hover: hover) and (pointer: fine)");
+const zoom = {
+    el: $("#zoom"),
+    canvas: $("#zoom-canvas"),
+    title: $("#zoom-title"),
+    close: $("#zoom-close"),
+    slug: null,
+    mode: null,
+    start: 0,
+    shown: -1,
+    raf: 0,
+};
+
+function openZoom(slug, mode) {
+    const res = state.results.get(slug);
+    const p = state.palettes.find((x) => x.slug === slug);
+    if (!res || !p) return;
+    if (zoom.mode === "play") return; // a playing preview stays until it's closed
+    if (zoom.mode) closeZoom();
+    Object.assign(zoom, { slug, mode, start: performance.now(), shown: -1 });
+    zoom.title.textContent = p.name;
+    zoom.el.classList.toggle("peek", mode === "peek");
+    refreshZoom();
+    if (mode === "play") {
+        zoom.el.showModal();
+        zoom.raf = requestAnimationFrame(tickZoom);
+    } else {
+        // Shown without show()/showModal() so it doesn't take focus from the page.
+        zoom.el.setAttribute("open", "");
     }
-    requestAnimationFrame(animate);
 }
-requestAnimationFrame(animate);
+
+function closeZoom() {
+    if (!zoom.mode) return;
+    const mode = zoom.mode;
+    cancelAnimationFrame(zoom.raf);
+    Object.assign(zoom, { slug: null, mode: null, raf: 0, shown: -1 });
+    if (mode === "play" && zoom.el.open) zoom.el.close();
+    else zoom.el.removeAttribute("open");
+    zoom.el.classList.remove("peek");
+}
+
+function refreshZoom() {
+    const res = state.results.get(zoom.slug);
+    if (!res) return;
+    const i = zoom.mode === "play" ? frameAt(res.frames.length, res.delay, performance.now() - zoom.start) : 0;
+    paint(zoom.canvas, res, i);
+    zoom.shown = i;
+    sizeZoom();
+}
+
+function sizeZoom() {
+    const res = state.results.get(zoom.slug);
+    if (!res) return;
+    // Leave room for the title row and the box padding.
+    const scale = fitScale(res.w, res.h, window.innerWidth * 0.92 - 32, window.innerHeight * 0.88 - 72);
+    zoom.canvas.style.width = `${res.w * scale}px`;
+    zoom.canvas.style.height = `${res.h * scale}px`;
+}
+
+function tickZoom(now) {
+    if (zoom.mode !== "play") return;
+    const res = state.results.get(zoom.slug);
+    if (!res) {
+        closeZoom();
+        return;
+    }
+    const i = frameAt(res.frames.length, res.delay, now - zoom.start);
+    if (i !== zoom.shown) {
+        paint(zoom.canvas, res, i);
+        zoom.shown = i;
+    }
+    zoom.raf = requestAnimationFrame(tickZoom);
+}
+
+zoom.close.addEventListener("click", closeZoom);
+// Esc fires "cancel" then "close"; any other close path also lands here.
+zoom.el.addEventListener("close", closeZoom);
+// The dialog fills the viewport; a click outside the box is a backdrop click.
+zoom.el.addEventListener("click", (e) => {
+    if (e.target === zoom.el && zoom.mode === "play") closeZoom();
+});
+window.addEventListener("resize", sizeZoom);
+canHover.addEventListener("change", () => {
+    if (zoom.mode === "peek") closeZoom();
+});
 
 function downloadResult(p) {
     const res = state.results.get(p.slug);

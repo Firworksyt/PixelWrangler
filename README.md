@@ -17,7 +17,8 @@ you add one by name.
 ## Features
 
 - 🖼️ Open an image or video by browsing, drag and drop, or Ctrl/⌘+V (the Paste button works for images)
-- 🎞️ Videos become animated GIFs: pick the frame rate (default 4 fps) and every palette card plays it
+- 🎞️ Videos become animated GIFs: pick the frame rate (default 4 fps); cards show a still with a play button that plays that palette enlarged
+- 🔍 On desktop, hover a preview to see it enlarged with crisp pixels
 - ✂️ Aspect ratios 2:1, 16:9, 3:2, 4:3 and 1:1, landscape or portrait, with a draggable crop
 - 🎨 One card per palette, processed with Floyd–Steinberg dithering
 - ➕ Add any Lospec palette by name (e.g. `nostalgic-dreams`); your list is saved in the browser
